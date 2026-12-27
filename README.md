@@ -1,3 +1,28 @@
+# Golden Owl DevOps Internship - Solution
+
+| | |
+|---|---|
+| Deployment | http://goldenowl-alb-495750576.ap-southeast-1.elb.amazonaws.com |
+| Docker image size | 63.1 MB (compressed, as stored in Amazon ECR) |
+
+## How it works
+- **Docker** (`src/Dockerfile`): multi-stage build. The final image is bare `alpine:3.25` with only the `node` binary and production dependencies, running as `nobody`.
+- **CI** (`.github/workflows/ci.yml`): on push to `feature/**` and on pull requests to `master`, runs lint, unit tests, a Docker build and a Trivy scan. The scan does not fail the build; its summary is posted as a PR comment.
+- **CD** (`.github/workflows/cd.yml`): on push to `master`, reruns CI, pushes the image to Amazon ECR and deploys it to ECS Fargate. GitHub logs in to AWS through OIDC, so no AWS keys are stored. A failed deployment is rolled back by the ECS circuit breaker and the workflow fails.
+- **Infrastructure** (`infra/`, Terraform): VPC with public subnets in 2 availability zones, an Application Load Balancer, and an ECS Fargate service scaled from 2 to 4 tasks on average CPU (target 50%).
+
+## CI/CD flow
+![CI/CD flow](docs/ci-cd-flow-go.png)
+
+## Deployed infrastructure
+![Deployed infrastructure](docs/deployed-infra-go.png)
+
+## Deploy
+1. `terraform -chdir=infra init && terraform -chdir=infra apply`
+2. Set the repository variable `AWS_ROLE_ARN` to the `github_deploy_role_arn` output. In another repository, set `github_repo` to `owner@<owner id>/repo@<repo id>`, the format GitHub uses in the OIDC token.
+3. Push to `master`. The app is served at the `app_url` output.
+4. `terraform -chdir=infra destroy` removes everything.
+
 # Golden Owl DevOps Internship - Technical Test
 At Golden Owl, we believe in treating infrastructure as code and automating resource provisioning to the fullest extent possible. 
 
