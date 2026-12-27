@@ -11,9 +11,9 @@ variable "project" {
 }
 
 variable "github_repo" {
-  description = "owner/repo allowed to deploy through GitHub OIDC"
+  description = "owner@id/repo@id as GitHub puts it in the OIDC sub claim"
   type        = string
-  default     = "thaodinh97/goldenowl-devops-internship-challenge"
+  default     = "thaodinh97@222206277/goldenowl-devops-internship-challenge@1512073821"
 }
 
 variable "min_tasks" {
