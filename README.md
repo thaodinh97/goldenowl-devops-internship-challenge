@@ -17,6 +17,29 @@
 ## Deployed infrastructure
 ![Deployed infrastructure](docs/deployed-infra-go.png)
 
+## Design decisions
+
+### Docker
+- **Multi-stage build, bare `alpine:3.25` final stage**: only the `node` binary is copied from `node:24-alpine3.25`, which drops npm, yarn and corepack (~30 MB). Both stages use the same Alpine version so the binary finds matching system libraries; `libstdc++` is the only package added.
+- **`npm ci --omit=dev --omit=peer`**: dev tools stay out, and `--omit=peer` drops TypeScript, which `eslint-plugin-jest` pulls in as a peer dependency.
+- **`.dockerignore` and explicit `COPY`**: `node_modules`, `.env` and `.aws` stay out of the build context, and only the app files are copied into the image.
+- **`USER nobody`**: the app needs no root rights, so a compromised process gets none. The app files stay owned by root, so it cannot change them either.
+- **`initProcessEnabled` on ECS**: Node running as PID 1 ignores SIGTERM (the app has no handler), so each task would wait the full stop timeout (30 s) before being killed. An init process forwards the signal and tasks stop in about a second.
+
+### CI/CD
+- **CD reuses CI (`workflow_call`)**: `master` is deployed only after the same lint, tests and build pass.
+- **Trivy reports but does not block**: the dependency versions are kept on purpose, so known CVEs are shown in a PR comment instead of failing every build. The action is pinned to a commit SHA so a moved tag cannot change what runs.
+- **OIDC instead of AWS keys**: no long-lived secret in GitHub. The role trusts only the `master` branch of this repository, matched by owner and repository IDs, so a repository re-created under the same name cannot use it. It can push only to its ECR repository and update only its ECS service.
+- **Rollback**: the ECS deployment circuit breaker rolls back a failing release. After a rollback the service is stable again, so an extra step compares the live task definition with the new one and fails the workflow.
+
+### Infrastructure
+- **ECS Fargate behind an ALB**: no servers to patch. 2 tasks minimum across 2 availability zones, so one task or zone can fail.
+- **Target tracking on average CPU (50%), 2–4 tasks**: scales out faster (60 s cooldown) than it scales in (120 s).
+- **Public subnets, no NAT gateway**: saves a NAT gateway (~1.4 USD/day in ap-southeast-1). Tasks get public IPs to pull images, but their security group accepts traffic only from the load balancer. In production: private subnets with NAT or VPC endpoints.
+- **HTTP only**: HTTPS needs a certificate for a domain, and this deployment uses the ALB's own DNS name. With a domain: an ACM certificate, a 443 listener and a redirect from port 80.
+- **Terraform ignores `task_definition` and `desired_count`**: CD and autoscaling own those values, and `terraform apply` would otherwise revert them. The first task definition points at a `:latest` tag that is never pushed, so the service has no running task until the first CD run.
+- **Terraform modules (network, alb, ecs, github-oidc)**: each part can be read on its own. `terraform test` with a mocked AWS provider checks the wiring and the 2-AZ rule without creating anything. State is local; a team setup would use an S3 backend with locking.
+
 ## Deploy
 1. `terraform -chdir=infra init && terraform -chdir=infra apply`
 2. Set the repository variable `AWS_ROLE_ARN` to the `github_deploy_role_arn` output. In another repository, set `github_repo` to `owner@<owner id>/repo@<repo id>`, the format GitHub uses in the OIDC token.
