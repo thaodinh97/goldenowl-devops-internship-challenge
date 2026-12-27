@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: ['feature/**']
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/package-lock.json
+      - run: npm ci
+      - run: npm run lint:check
+      - run: npm test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t app:${{ github.sha }} src
+      - name: Image size
+        run: docker image ls app
+
+      - name: Vulnerability scan (Trivy)
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8
+        with:
+          image-ref: app:${{ github.sha }}
+          format: json
+          output: trivy.json
+          ignore-unfixed: true
+          exit-code: '0'
+
+      - name: Build scan summary
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          {
+            echo "## Trivy scan for \`${COMMIT::7}\`"
+            echo
+            jq -r '
+              [.Results[]?.Vulnerabilities[]?] | unique_by([.VulnerabilityID, .PkgName, .InstalledVersion]) as $v
+              | (["CRITICAL", "HIGH", "MEDIUM", "LOW"] | map(. as $s | "**\($s)**: \([$v[] | select(.Severity == $s)] | length)") | join(" · ")),
+                "",
+                ([$v[] | select(.Severity == "CRITICAL" or .Severity == "HIGH")] | sort_by(.Severity != "CRITICAL", .PkgName)
+                 | if length == 0 then "No fixable CRITICAL/HIGH vulnerabilities."
+                   else "| Severity | Package | Installed | Fixed in | ID |", "|---|---|---|---|---|",
+                        (.[] | "| \(.Severity) | \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion) | [\(.VulnerabilityID)](\(.PrimaryURL // "")) |")
+                   end)
+            ' trivy.json
+          } > trivy-summary.md
+          cat trivy-summary.md >> "$GITHUB_STEP_SUMMARY"
+      
+      - name: Comment on PR
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file trivy-summary.md --edit-last --create-if-none
